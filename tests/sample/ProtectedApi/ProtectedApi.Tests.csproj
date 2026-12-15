@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\1. Desktop app calls Web API\TodoListService\TodoListService.csproj" />
+  </ItemGroup>
+</Project>

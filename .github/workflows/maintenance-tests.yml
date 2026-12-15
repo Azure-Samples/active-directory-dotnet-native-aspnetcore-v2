@@ -1,0 +1,28 @@
+name: Maintenance policy tests
+on:
+  pull_request:
+  push:
+    branches: ['maintenance/identity-*']
+permissions:
+  contents: read
+jobs:
+  offline:
+    name: ${{ github.event_name == 'push' && 'Generated head - policy' || 'PR - policy' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Discover and run offline planner and candidate tests
+        run: |
+          python3 - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.discover("maintenance", pattern="test_*.py")
+          if not suite.countTestCases():
+              raise SystemExit("No maintenance tests found")
+          raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
+          PY
+      - name: Exercise protected SHA and reporting guards offline
+        shell: pwsh
+        run: ./build/live/Test-Guards.ps1
