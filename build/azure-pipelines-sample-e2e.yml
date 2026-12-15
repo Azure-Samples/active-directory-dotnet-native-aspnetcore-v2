@@ -1,0 +1,144 @@
+# Install only in the locked control repository described in docs/maintenance-lab.md.
+trigger: none
+pr: none
+
+parameters:
+- name: prNumber
+  type: number
+  default: 0
+- name: reviewedSha
+  type: string
+  default: 'REQUIRED'
+- name: repairRunId
+  type: number
+  default: 0
+
+pool:
+  vmImage: windows-latest
+variables:
+  PR_NUMBER: ${{ parameters.prNumber }}
+  REVIEWED_SHA: ${{ parameters.reviewedSha }}
+
+stages:
+- stage: Validate
+  condition: and(eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['Build.Reason'], 'Manual'))
+  jobs:
+  - job: Pin
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - pwsh: |
+        . .\build\live\Target.ps1
+        Assert-LabHead
+      displayName: Verify current same-repository PR and full SHA
+      condition: eq(${{ parameters.repairRunId }}, 0)
+  - job: Pending
+    dependsOn: Pin
+    condition: and(succeeded(), eq(${{ parameters.repairRunId }}, 0))
+    variables:
+    - group: maintenance-live-status
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - pwsh: |
+        . .\build\live\Target.ps1
+        Assert-LabHead
+        .\build\live\Publish-Status.ps1 -State pending
+      env:
+        STATUS_KEY_B64: $(LiveStatusKeyB64)
+        STATUS_APP_ID: $(LiveStatusAppId)
+        STATUS_INSTALLATION_ID: $(LiveStatusInstallationId)
+- stage: Lab
+  dependsOn: Validate
+  condition: and(succeeded(), eq(${{ parameters.repairRunId }}, 0))
+  jobs:
+  - job: Package
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - task: UseDotNet@2
+      inputs:
+        version: 9.0.x
+    - pwsh: .\build\live\Build-Reviewed.ps1
+    - publish: $(Build.ArtifactStagingDirectory)/services
+      artifact: services
+  - deployment: Live
+    displayName: Approve the exact reviewed SHA before using the lab
+    dependsOn: Package
+    environment: maintenance-delegated-live
+    variables:
+    - group: maintenance-live-entra
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - download: none
+          - checkout: self
+            persistCredentials: false
+          - download: current
+            artifact: services
+          - task: UseDotNet@2
+            inputs:
+              version: 9.0.x
+          - pwsh: |
+              .\build\live\Test-DelegatedTodo.ps1 -Services "$env:PIPELINE_WORKSPACE\services" -Results "$env:AGENT_TEMPDIRECTORY\lab-results"
+            env:
+              LAB_CLIENT_ID: $(LabPublicClientId)
+              LAB_API_ID: $(LabApiId)
+              LAB_TENANT_ID: $(LabTenantId)
+              LAB_USER_ID: $(LabUserId)
+              LAB_USER_UPN: $(LabUserUpn)
+              LAB_API_SECRET: $(LabApiCredential)
+              LAB_ACCESS_TOKEN: $(LabDelegatedAccessToken)
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: '$(Agent.TempDirectory)/lab-results/*.xml'
+              failTaskOnFailedTests: true
+              failTaskOnMissingResultsFile: true
+              failTaskOnFailureToPublishResults: true
+              publishRunAttachments: false
+              testRunTitle: Protected delegated Todo and Graph OBO
+- stage: Report
+  dependsOn: [Validate, Lab]
+  condition: and(always(), eq(variables['Build.SourceBranch'], 'refs/heads/main'), eq(variables['Build.Reason'], 'Manual'))
+  jobs:
+  - job: Terminal
+    condition: and(always(), eq(stageDependencies.Validate.Pin.result, 'Succeeded'), eq(${{ parameters.repairRunId }}, 0))
+    cancelTimeoutInMinutes: 5
+    variables:
+    - group: maintenance-live-status
+    - name: pendingResult
+      value: $[ stageDependencies.Validate.Pending.result ]
+    - name: packageResult
+      value: $[ stageDependencies.Lab.Package.result ]
+    - name: liveResult
+      value: $[ stageDependencies.Lab.Live.result ]
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - pwsh: |
+        . .\build\live\Target.ps1
+        $state = Get-LabOutcome $env:PENDINGRESULT $env:PACKAGERESULT $env:LIVERESULT
+        .\build\live\Publish-Status.ps1 -State $state
+        if ($state -ne 'success') { throw 'Live validation did not pass.' }
+      condition: always()
+      env:
+        STATUS_KEY_B64: $(LiveStatusKeyB64)
+        STATUS_APP_ID: $(LiveStatusAppId)
+        STATUS_INSTALLATION_ID: $(LiveStatusInstallationId)
+  - job: Repair
+    condition: and(always(), gt(${{ parameters.repairRunId }}, 0))
+    variables:
+    - group: maintenance-live-status
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - pwsh: .\build\live\Publish-Status.ps1 -State error -RepairRunId $env:REPAIR_RUN_ID
+      env:
+        REPAIR_RUN_ID: ${{ parameters.repairRunId }}
+        ADO_READ_TOKEN: $(System.AccessToken)
+        STATUS_KEY_B64: $(LiveStatusKeyB64)
+        STATUS_APP_ID: $(LiveStatusAppId)
+        STATUS_INSTALLATION_ID: $(LiveStatusInstallationId)

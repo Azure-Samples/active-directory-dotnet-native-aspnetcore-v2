@@ -192,3 +192,12 @@ artifacts/
 /1.1 Desktop app calls Web API - PoP/AppCreationScripts/createdApps.html
 /.SharedData
 /out
+
+# Source-controlled protected lab pipeline; keep unrelated build output ignored.
+!/build/
+/build/*
+!/build/azure-pipelines-sample-e2e.yml
+!/build/live/
+/build/live/*
+!/build/live/*.ps1
+!/build/live/target.json
